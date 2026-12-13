@@ -45,6 +45,7 @@ class WebViewAudioManager(
     private val webView: WebView,
     private val coroutineScope: CoroutineScope,
     private val onInvalidAudioDeviceAdded: (InvalidAudioDeviceReason) -> Unit,
+    private val platformAudioEffectBackend: PlatformAudioEffectBackend = AndroidPlatformAudioEffectBackend(),
 ) {
     private val json by lazy {
         Json {
@@ -156,6 +157,14 @@ class WebViewAudioManager(
     private var hasRegisteredCallbacks = false
 
     /**
+     * The audio mode the device was in before the call started, restored when it ends.
+     *
+     * Restoring the previous mode rather than forcing [AudioManager.MODE_NORMAL] keeps a second call in the same
+     * process from inheriting a mode that was never ours to set.
+     */
+    private var previousAudioMode: Int? = null
+
+    /**
      * Marks if the WebView audio is in call mode or not.
      */
     val isInCallMode = AtomicBoolean(false)
@@ -169,7 +178,18 @@ class WebViewAudioManager(
     /**
      * Call this method when the call starts to enable in-call audio mode.
      *
-     * It'll set the audio mode to [AudioManager.MODE_IN_COMMUNICATION] if possible, register the audio device callback and set the available audio devices.
+     * It sets the audio mode to [AudioManager.MODE_IN_COMMUNICATION] on every supported API level, registers the
+     * audio device callback and sets the available audio devices.
+     *
+     * The mode matters for echo cancellation, not only for volume keys: platform voice processing
+     * ([android.media.audiofx.AcousticEchoCanceler], [android.media.audiofx.NoiseSuppressor],
+     * [android.media.audiofx.AutomaticGainControl]) and the audio HAL's echo suppression are only active on the
+     * voice-communication route. Element Call requests `echoCancellation`, `noiseSuppression` and `voiceIsolation` in
+     * its `getUserMedia` constraints, but those degrade to nothing when the mode is not a communication mode.
+     *
+     * On Android 12 and lower the communication mode used to be avoided because changing the audio device stopped
+     * working. That is handled by re-applying the selected device right after the mode change (see
+     * [reapplySelectedDeviceAfterModeChange]) instead of by giving up the communication route.
      */
     fun onCallStarted() {
         if (!isInCallMode.compareAndSet(false, true)) {
@@ -179,15 +199,38 @@ class WebViewAudioManager(
 
         Timber.d("Audio: enabling webview in-call audio mode")
 
-        audioManager.mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // Set 'voice call' mode so volume keys actually control the call volume
-            AudioManager.MODE_IN_COMMUNICATION
-        } else {
-            // Workaround for Android 12 and lower, otherwise changing the audio device doesn't work
-            AudioManager.MODE_NORMAL
-        }
+        val modeBeforeCall = audioManager.mode
+        previousAudioMode = modeBeforeCall
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        Timber.d("Audio: mode $modeBeforeCall -> ${audioManager.mode}")
+
+        logPlatformEffectDiagnostics()
 
         setWebViewAndroidNativeBridge()
+        reapplySelectedDeviceAfterModeChange()
+    }
+
+    /**
+     * Re-selects the device Element Call asked for, after a mode change.
+     *
+     * Entering a communication mode can reset the routing, which is what the old `MODE_NORMAL` workaround was
+     * avoiding. Applying the selection explicitly keeps the routing behaviour without leaving the communication route.
+     */
+    private fun reapplySelectedDeviceAfterModeChange() {
+        val deviceId = ecRequestedDeviceId ?: return
+        Timber.d("Audio: re-applying selected device $deviceId after mode change")
+        audioManager.selectAudioDevice(deviceId)
+    }
+
+    /**
+     * Logs which platform echo/noise effects the device offers, so a call's effective audio state is diagnosable.
+     */
+    private fun logPlatformEffectDiagnostics() {
+        val diagnostics = runCatching { platformAudioEffectBackend.diagnostics() }
+            .onFailure { Timber.w(it, "Audio: could not read platform audio effect availability") }
+            .getOrNull()
+            ?: return
+        Timber.i("Audio: platform effects ${diagnostics.format()}")
     }
 
     /**
@@ -206,7 +249,8 @@ class WebViewAudioManager(
             proximitySensorWakeLock?.release()
         }
 
-        audioManager.mode = AudioManager.MODE_NORMAL
+        audioManager.mode = previousAudioMode ?: AudioManager.MODE_NORMAL
+        previousAudioMode = null
         if (!hasRegisteredCallbacks) {
             Timber.w("Audio: tried to disable webview in-call audio mode without registering callbacks")
             return
@@ -351,10 +395,22 @@ class WebViewAudioManager(
                 }
                 setAudioEnabled(true)
                 isSpeakerphoneOn = device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                isBluetoothScoOn = device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                // Setting the flag alone leaves the route on the speaker, because the SCO link is never opened.
+                // That is a direct feedback path for the microphone, so open and close the link explicitly.
+                val wantsSco = device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                isBluetoothScoOn = wantsSco
+                if (wantsSco) {
+                    runCatchingExceptions { startBluetoothSco() }
+                        .onFailure { Timber.e(it, "Could not start Bluetooth SCO") }
+                } else {
+                    runCatchingExceptions { stopBluetoothSco() }
+                        .onFailure { Timber.e(it, "Could not stop Bluetooth SCO") }
+                }
             } else {
                 isSpeakerphoneOn = false
                 isBluetoothScoOn = false
+                runCatchingExceptions { stopBluetoothSco() }
+                    .onFailure { Timber.e(it, "Could not stop Bluetooth SCO") }
             }
         }
 
