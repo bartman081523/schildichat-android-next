@@ -1,0 +1,64 @@
+name: Build fork APKs
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - fix/echo-cancellation-below-android-13
+
+permissions:
+  contents: write
+
+# Enrich gradle.properties for CI/CD (matches upstream release builds)
+env:
+  GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8 -XX:+HeapDumpOnOutOfMemoryError -XX:+UseG1GC -Dkotlin.daemon.jvm.options=-Xmx4g
+
+jobs:
+  build-fdroid:
+    name: Build F-Droid APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    concurrency:
+      group: build-fork-apk-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          free-disk-space: 'true'
+          gradle-cache-read-only: 'false'
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
+      - name: Build F-Droid SchildiChat release APK
+        run: ./gradlew :app:assembleFdroidScDefaultRelease --stacktrace --no-daemon -Pelement.enterprise=false
+      - name: Read version
+        id: version
+        run: |
+          version_name=$(grep -m1 -oE 'versionName = "[^"]+"' app/build.gradle.kts | cut -d'"' -f2)
+          version_code=$(grep -m1 -oE 'versionCode = [0-9]+' app/build.gradle.kts | awk '{print $3}')
+          echo "version_name=${version_name}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${version_code}" >> "$GITHUB_OUTPUT"
+          echo "Version: ${version_name} (${version_code})"
+      - name: List output APKs
+        run: find app/build/outputs/apk -type f -name '*.apk' -exec ls -lh {} +
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: schildichat-next-fork-${{ steps.version.outputs.version_name }}
+          path: app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: fork-v${{ steps.version.outputs.version_name }}
+          name: SchildiChat Next Fork ${{ steps.version.outputs.version_name }}
+          files: app/build/outputs/apk/**/*.apk
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          token: ${{ secrets.GITHUB_TOKEN }}
