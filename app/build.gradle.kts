@@ -201,7 +201,7 @@ android {
                 artifactPath = "$rootDir/app/build/outputs/apk/gplayScDefault/release/app-gplay-sc-default-universal-release.apk"
                 appId = environmentOrGradleValue("FIREBASE_APP_ID", "firebase.appId")
                     ?.takeIf { it.isNotBlank() }
-                    ?: "1:326900467720:android:675ae0d20ab67aa73b29bd"
+                    ?: "1:870790475496:android:b11ae3e488bdd287d9a35d"
                 environmentOrGradleValue("FIREBASE_SERVICE_ACCOUNT_FILE", "firebase.serviceCredentialsFile")
                     ?.takeIf { it.isNotBlank() }
                     ?.let { serviceCredentialsFile = it }
