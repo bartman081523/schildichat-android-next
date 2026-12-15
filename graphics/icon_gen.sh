@@ -48,7 +48,7 @@ export_files_custom() {
 dpi=48 # 96/2
 
 file="$mydir/ic_launcher_foreground.svg"
-for variant in fdroidScBetaDebug fdroidScDefaultDebug fdroidScInternalRelease fdroidScBetaRelease fdroidScDefaultRelease; do
+for variant in fdroidScBetaDebug fdroidScDefaultDebug fdroidScInternalRelease fdroidScBetaRelease fdroidScDefaultRelease gplayScBetaDebug gplayScDefaultDebug gplayScInternalRelease gplayScBetaRelease gplayScDefaultRelease; do
     base_folder="$mydir/../app/src/$variant/res/mipmap"
     export_files
 done

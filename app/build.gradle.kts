@@ -196,6 +196,22 @@ android {
             //isDefault = true
             buildConfigFieldStr("SHORT_FLAVOR_DESCRIPTION", "G")
             buildConfigFieldStr("FLAVOR_DESCRIPTION", "GooglePlay")
+            firebaseAppDistribution {
+                artifactType = "APK"
+                artifactPath = "$rootDir/app/build/outputs/apk/gplayScDefault/release/app-gplay-sc-default-universal-release.apk"
+                appId = environmentOrGradleValue("FIREBASE_APP_ID", "firebase.appId")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "1:326900467720:android:675ae0d20ab67aa73b29bd"
+                environmentOrGradleValue("FIREBASE_SERVICE_ACCOUNT_FILE", "firebase.serviceCredentialsFile")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { serviceCredentialsFile = it }
+                environmentOrGradleValue("FIREBASE_TESTERS", "firebase.testers")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { this.testers = it }
+                environmentOrGradleValue("FIREBASE_GROUPS", "firebase.groups")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { this.groups = it }
+            }
         }
         create("fdroid") {
             dimension = "store"
@@ -272,7 +288,7 @@ android {
 // SC: Disable unused upstream configs
 androidComponents {
     beforeVariants { variantBuilder ->
-        if (variantBuilder.buildType in listOf("nightly") || variantBuilder.flavorName?.startsWith("gplay") == true) {
+        if (variantBuilder.buildType in listOf("nightly")) {
             variantBuilder.enable = false
         }
     }

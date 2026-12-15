@@ -21,6 +21,8 @@ jobs:
     concurrency:
       group: build-fork-apk-${{ github.ref }}
       cancel-in-progress: true
+    outputs:
+      version_name: ${{ steps.version.outputs.version_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,14 +53,98 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: schildichat-next-fork-${{ steps.version.outputs.version_name }}
-          path: app/build/outputs/apk/**/*.apk
+          path: app/build/outputs/apk/fdroidScDefault/release/*.apk
           if-no-files-found: error
+
+  build-firebase:
+    name: Build Firebase (Google Play) APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    concurrency:
+      group: build-fork-firebase-apk-${{ github.ref }}
+      cancel-in-progress: true
+    outputs:
+      version_name: ${{ steps.version.outputs.version_name }}
+    env:
+      FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+      FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+      FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+      FIREBASE_TESTERS: ${{ secrets.FIREBASE_TESTERS }}
+      FIREBASE_GROUPS: ${{ secrets.FIREBASE_GROUPS }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup build environment
+        uses: ./.github/actions/setup-build
+        with:
+          free-disk-space: 'true'
+          gradle-cache-read-only: 'false'
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
+      - name: Build Firebase SchildiChat release APK
+        run: ./gradlew :app:assembleGplayScDefaultRelease --stacktrace --no-daemon -Pelement.enterprise=false
+      - name: Read version
+        id: version
+        run: |
+          version_name=$(grep -m1 -oE 'versionName = "[^"]+"' app/build.gradle.kts | cut -d'"' -f2)
+          version_code=$(grep -m1 -oE 'versionCode = [0-9]+' app/build.gradle.kts | awk '{print $3}')
+          echo "version_name=${version_name}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${version_code}" >> "$GITHUB_OUTPUT"
+          echo "Version: ${version_name} (${version_code})"
+      - name: List output APKs
+        run: find app/build/outputs/apk -type f -name '*.apk' -exec ls -lh {} +
+      - name: Upload to Firebase App Distribution
+        if: ${{ env.FIREBASE_SERVICE_ACCOUNT_JSON != '' || env.FIREBASE_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          credentials_file="$RUNNER_TEMP/firebase-service-account.json"
+          cleanup() {
+            if [ -f "$credentials_file" ]; then
+              python3 -c 'import os, sys; os.remove(sys.argv[1])' "$credentials_file"
+            fi
+          }
+          trap cleanup EXIT
+          if [ -n "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" ]; then
+            printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$credentials_file"
+            chmod 600 "$credentials_file"
+            export GOOGLE_APPLICATION_CREDENTIALS="$credentials_file"
+            export FIREBASE_SERVICE_ACCOUNT_FILE="$credentials_file"
+          fi
+          ./gradlew :app:appDistributionUploadGplayScDefaultRelease --stacktrace --no-daemon -Pelement.enterprise=false
+      - name: Skip Firebase App Distribution upload
+        if: ${{ env.FIREBASE_SERVICE_ACCOUNT_JSON == '' && env.FIREBASE_TOKEN == '' }}
+        run: echo "No FIREBASE_SERVICE_ACCOUNT_JSON or FIREBASE_TOKEN secret configured; skipping Firebase App Distribution upload."
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: schildichat-next-fork-firebase-${{ steps.version.outputs.version_name }}
+          path: app/build/outputs/apk/gplayScDefault/release/*.apk
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [build-fdroid, build-firebase]
+    steps:
+      - name: Download APK artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: schildichat-next-fork-*
+          path: release-assets
+          merge-multiple: true
+      - name: List release assets
+        run: find release-assets -type f -name '*.apk' -exec ls -lh {} +
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          tag_name: fork-v${{ steps.version.outputs.version_name }}
-          name: SchildiChat Next Fork ${{ steps.version.outputs.version_name }}
-          files: app/build/outputs/apk/**/*.apk
+          tag_name: fork-v${{ needs.build-fdroid.outputs.version_name }}
+          name: SchildiChat Next Fork ${{ needs.build-fdroid.outputs.version_name }}
+          files: release-assets/**/*.apk
           fail_on_unmatched_files: true
           generate_release_notes: true
           token: ${{ secrets.GITHUB_TOKEN }}
